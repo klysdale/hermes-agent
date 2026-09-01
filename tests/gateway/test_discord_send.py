@@ -48,9 +48,13 @@ from plugins.platforms.discord.adapter import DiscordAdapter  # noqa: E402
 
 
 @pytest.mark.asyncio
-async def test_send_suppresses_link_embeds_when_configured():
+async def test_send_strips_configured_masked_link_domain():
     adapter = DiscordAdapter(
-        PlatformConfig(enabled=True, token="***", extra={"suppress_embeds": True})
+        PlatformConfig(
+            enabled=True,
+            token="***",
+            extra={"strip_link_domains": ["example.internal:8080"]},
+        )
     )
     channel = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=1001)))
     adapter._client = SimpleNamespace(
@@ -60,14 +64,14 @@ async def test_send_suppresses_link_embeds_when_configured():
 
     result = await adapter.send(
         "555",
-        "[Ticker](http://www.bkowalczyk.net:8080/#/stock/TICKER)",
+        "[Ticker](http://example.internal:8080/#/stock/TICKER) "
+        "[News](https://news.example/story)",
     )
 
     assert result.success is True
     channel.send.assert_awaited_once_with(
-        content="[Ticker](http://www.bkowalczyk.net:8080/#/stock/TICKER)",
+        content="Ticker [News](https://news.example/story)",
         reference=None,
-        suppress_embeds=True,
     )
 
 

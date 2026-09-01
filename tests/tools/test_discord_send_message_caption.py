@@ -133,10 +133,13 @@ def test_no_caption_non_forum_keeps_separate_text():
         os.unlink(img)
 
 
-def test_standalone_text_suppresses_link_embeds_when_configured():
+def test_standalone_text_strips_configured_masked_link_domain():
     chat_id = "999000333"
     _remember_channel_is_forum(chat_id, False)
-    config = SimpleNamespace(token="bot-token", extra={"suppress_embeds": True})
+    config = SimpleNamespace(
+        token="bot-token",
+        extra={"strip_link_domains": ["example.internal:8080"]},
+    )
     session_ctx, calls = _session_with([_resp(200, {"id": "m1"})])
 
     with patch("aiohttp.ClientSession", return_value=session_ctx):
@@ -144,12 +147,12 @@ def test_standalone_text_suppresses_link_embeds_when_configured():
             _standalone_send(
                 config,
                 chat_id,
-                "[Ticker](http://www.bkowalczyk.net:8080/#/stock/TICKER)",
+                "[Ticker](http://example.internal:8080/#/stock/TICKER) "
+                "[News](https://news.example/story)",
             )
         )
 
     assert res["success"] is True
     assert calls[0][1] == {
-        "content": "[Ticker](http://www.bkowalczyk.net:8080/#/stock/TICKER)",
-        "flags": 4,
+        "content": "Ticker [News](https://news.example/story)",
     }

@@ -341,7 +341,7 @@ discord:
   no_thread_channels: []          # Channel IDs where bot responds without threading
   history_backfill: true          # Prepend recent channel scrollback on mention (default: true)
   history_backfill_limit: 50      # Max messages to scan backwards (default: 50)
-  suppress_embeds: false          # Keep links clickable but suppress Discord link-preview cards
+  strip_link_domains: []          # Turn masked links from these domains into plain labels
   missed_message_backfill:        # Replay messages missed while disconnected (opt-in)
     enabled: false
     channels: []                  # Empty uses free_response_channels
@@ -381,15 +381,16 @@ discord:
   thread_require_mention: true    # multi-bot setup
 ```
 
-#### `discord.suppress_embeds`
+#### `discord.strip_link_domains`
 
-**Type:** boolean — **Default:** `false`
+**Type:** list or comma-separated string — **Default:** `[]`
 
-When enabled, Hermes sets Discord's `SUPPRESS_EMBEDS` flag on outbound text and caption messages. Links remain clickable, but Discord does not generate Open Graph cards beneath them. This is useful for recurring market alerts whose ticker links point to an internal dashboard and would otherwise create a repetitive or unrelated preview card.
+Masked Markdown links whose URL host matches this list are converted to plain labels on Discord only. Other links remain unchanged, and delivery to Telegram or other platforms keeps the original link. This is useful for recurring alerts that should show a ticker or dashboard label without posting the internal dashboard URL or its preview card.
 
 ```yaml
 discord:
-  suppress_embeds: true
+  strip_link_domains:
+    - dashboard.internal:8080
 ```
 
 #### `discord.free_response_channels`

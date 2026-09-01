@@ -27,7 +27,7 @@ import traceback
 from collections import defaultdict
 from contextlib import suppress
 from typing import Callable, Dict, List, Optional, Any, Tuple
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urljoin, urlparse
 
 from agent.async_utils import (
     consume_detached_task_result as _consume_background_task_result,
@@ -38,24 +38,38 @@ logger = logging.getLogger(__name__)
 
 _DISCORD_MARKDOWN_LINK_LABEL_RE = re.compile(r"([\\\[\]])")
 _DISCORD_URL_LABEL_SCHEME_RE = re.compile(r"^https?://", re.IGNORECASE)
-_DISCORD_SUPPRESS_EMBEDS_FLAG = 1 << 2
+_DISCORD_MASKED_LINK_RE = re.compile(
+    r"\[([^\]]+)\]\(<?(https?://[^)>\s]+)>?\)",
+    re.IGNORECASE,
+)
 
 
-def _discord_config_bool(config: Any, key: str, default: bool = False) -> bool:
-    """Resolve a bool from a Discord PlatformConfig's ``extra`` mapping."""
+def _configured_strip_link_domains(config: Any) -> set[str]:
+    """Return normalized netloc values whose masked links Discord should remove."""
     extra = getattr(config, "extra", None)
-    value = extra.get(key, default) if isinstance(extra, dict) else default
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+    raw = extra.get("strip_link_domains", []) if isinstance(extra, dict) else []
+    values = raw if isinstance(raw, list) else str(raw or "").split(",")
+    normalized: set[str] = set()
+    for value in values:
+        candidate = str(value or "").strip().lower().rstrip("/")
+        if not candidate:
+            continue
+        if "://" in candidate:
+            candidate = urlparse(candidate).netloc.lower()
+        normalized.add(candidate)
+    return normalized
 
 
-def _discord_message_payload(content: str, *, suppress_embeds: bool = False) -> Dict[str, Any]:
-    """Build a Discord REST message payload with optional link-card suppression."""
-    payload: Dict[str, Any] = {"content": content}
-    if suppress_embeds:
-        payload["flags"] = _DISCORD_SUPPRESS_EMBEDS_FLAG
-    return payload
+def _strip_configured_masked_links(content: str, domains: set[str]) -> str:
+    """Turn configured-domain masked links into plain labels for Discord only."""
+    if not content or not domains:
+        return content
+
+    def _replace(match: re.Match[str]) -> str:
+        netloc = urlparse(match.group(2)).netloc.lower()
+        return match.group(1) if netloc in domains else match.group(0)
+
+    return _DISCORD_MASKED_LINK_RE.sub(_replace, content)
 
 
 def _format_discord_markdown_link(label: str, url: str) -> str:
@@ -1129,7 +1143,7 @@ class DiscordAdapter(BasePlatformAdapter):
         # chunk only, default), "all" (reply-reference on every chunk).
         self._reply_to_mode: str = getattr(config, 'reply_to_mode', 'first') or 'first'
         self._slash_commands: bool = self.config.extra.get("slash_commands", True)
-        self._suppress_embeds: bool = _discord_config_bool(self.config, "suppress_embeds")
+        self._strip_link_domains = _configured_strip_link_domains(self.config)
         # In-memory cache of the bot's last message ID per channel, used by
         # history backfill to skip the full scan on hot paths.  Falls back to
         # scanning channel.history() on cache miss (cold start / restart).
@@ -3144,13 +3158,10 @@ class DiscordAdapter(BasePlatformAdapter):
                 else:  # "first" (default) or "off"
                     chunk_reference = reference if i == 0 else None
                 try:
-                    send_kwargs: Dict[str, Any] = {
-                        "content": chunk,
-                        "reference": chunk_reference,
-                    }
-                    if self._suppress_embeds:
-                        send_kwargs["suppress_embeds"] = True
-                    msg = await channel.send(**send_kwargs)
+                    msg = await channel.send(
+                        content=chunk,
+                        reference=chunk_reference,
+                    )
                 except Exception as e:
                     err_text = str(e)
                     if (
@@ -3169,13 +3180,10 @@ class DiscordAdapter(BasePlatformAdapter):
                             reply_to,
                         )
                         reference = None
-                        retry_kwargs: Dict[str, Any] = {
-                            "content": chunk,
-                            "reference": None,
-                        }
-                        if self._suppress_embeds:
-                            retry_kwargs["suppress_embeds"] = True
-                        msg = await channel.send(**retry_kwargs)
+                        msg = await channel.send(
+                            content=chunk,
+                            reference=None,
+                        )
                     else:
                         raise
                 message_ids.append(str(msg.id))
@@ -5398,7 +5406,8 @@ class DiscordAdapter(BasePlatformAdapter):
         """
         if not content:
             return content
-        return convert_table_to_bullets(content)
+        formatted = convert_table_to_bullets(content)
+        return _strip_configured_masked_links(formatted, self._strip_link_domains)
 
     async def _run_simple_slash(
         self,
@@ -9615,7 +9624,10 @@ async def _standalone_send(
         _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(_proxy)
         auth_headers = {"Authorization": f"Bot {token}"}
         json_headers = {**auth_headers, "Content-Type": "application/json"}
-        suppress_embeds = _discord_config_bool(pconfig, "suppress_embeds")
+        strip_link_domains = _configured_strip_link_domains(pconfig)
+        message = _strip_configured_masked_links(message, strip_link_domains)
+        if caption:
+            caption = _strip_configured_masked_links(caption, strip_link_domains)
         media_files = media_files or []
         last_data = None
         warnings = []
@@ -9683,10 +9695,7 @@ async def _standalone_send(
                             {"id": str(idx), "filename": os.path.basename(path)}
                             for idx, path in enumerate(valid_media)
                         ]
-                        starter_message = {
-                            **_discord_message_payload(caption or message, suppress_embeds=suppress_embeds),
-                            "attachments": attachments_meta,
-                        }
+                        starter_message = {"content": (caption or message), "attachments": attachments_meta}
                         payload_json = json.dumps({"name": thread_name, "message": starter_message})
 
                         form = aiohttp.FormData()
@@ -9721,7 +9730,7 @@ async def _standalone_send(
                             headers=json_headers,
                             json={
                                 "name": thread_name,
-                                "message": _discord_message_payload(message, suppress_embeds=suppress_embeds),
+                                "message": {"content": message},
                             },
                             **_req_kw,
                         ) as resp:
@@ -9754,12 +9763,7 @@ async def _standalone_send(
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), **_sess_kw) as session:
             # Send text message (skip if empty and media is present)
             if message.strip() or not media_files:
-                async with session.post(
-                    url,
-                    headers=json_headers,
-                    json=_discord_message_payload(message, suppress_embeds=suppress_embeds),
-                    **_req_kw,
-                ) as resp:
+                async with session.post(url, headers=json_headers, json={"content": message}, **_req_kw) as resp:
                     if resp.status not in {200, 201}:
                         body = await _standalone_read_text_limited(
                             resp,
@@ -9787,7 +9791,7 @@ async def _standalone_send(
                         try:
                             async with session.post(
                                 url, headers=json_headers,
-                                json=_discord_message_payload(caption or "", suppress_embeds=suppress_embeds), **_req_kw,
+                                json={"content": caption}, **_req_kw,
                             ) as resp:
                                 if resp.status in {200, 201}:
                                     last_data = await _standalone_read_json_limited(
@@ -9803,7 +9807,7 @@ async def _standalone_send(
                     if caption_pending:
                         form.add_field(
                             "payload_json",
-                            json.dumps(_discord_message_payload(caption or "", suppress_embeds=suppress_embeds)),
+                            json.dumps({"content": caption}),
                             content_type="application/json",
                         )
                         caption_pending = False
@@ -10034,12 +10038,12 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
         os.environ["DISCORD_AUTO_THREAD"] = str(discord_cfg["auto_thread"]).lower()
     if "reactions" in discord_cfg and not os.getenv("DISCORD_REACTIONS"):
         os.environ["DISCORD_REACTIONS"] = str(discord_cfg["reactions"]).lower()
-    suppress_embeds_cfg = (
-        discord_cfg["suppress_embeds"] if "suppress_embeds" in discord_cfg
-        else platform_extra_cfg.get("suppress_embeds")
+    strip_link_domains_cfg = (
+        discord_cfg["strip_link_domains"] if "strip_link_domains" in discord_cfg
+        else platform_extra_cfg.get("strip_link_domains")
     )
-    if suppress_embeds_cfg is not None:
-        seeded_extra["suppress_embeds"] = suppress_embeds_cfg
+    if strip_link_domains_cfg is not None:
+        seeded_extra["strip_link_domains"] = strip_link_domains_cfg
     backfill_cfg = discord_cfg.get("missed_message_backfill")
     if isinstance(backfill_cfg, dict):
         seeded_extra["missed_message_backfill"] = dict(backfill_cfg)
