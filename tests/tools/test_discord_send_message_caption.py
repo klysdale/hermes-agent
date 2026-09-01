@@ -131,3 +131,25 @@ def test_no_caption_non_forum_keeps_separate_text():
         assert calls[1][0].endswith("/messages")
     finally:
         os.unlink(img)
+
+
+def test_standalone_text_suppresses_link_embeds_when_configured():
+    chat_id = "999000333"
+    _remember_channel_is_forum(chat_id, False)
+    config = SimpleNamespace(token="bot-token", extra={"suppress_embeds": True})
+    session_ctx, calls = _session_with([_resp(200, {"id": "m1"})])
+
+    with patch("aiohttp.ClientSession", return_value=session_ctx):
+        res = asyncio.run(
+            _standalone_send(
+                config,
+                chat_id,
+                "[Ticker](http://www.bkowalczyk.net:8080/#/stock/TICKER)",
+            )
+        )
+
+    assert res["success"] is True
+    assert calls[0][1] == {
+        "content": "[Ticker](http://www.bkowalczyk.net:8080/#/stock/TICKER)",
+        "flags": 4,
+    }

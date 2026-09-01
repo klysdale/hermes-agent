@@ -341,6 +341,7 @@ discord:
   no_thread_channels: []          # Channel IDs where bot responds without threading
   history_backfill: true          # Prepend recent channel scrollback on mention (default: true)
   history_backfill_limit: 50      # Max messages to scan backwards (default: 50)
+  suppress_embeds: false          # Keep links clickable but suppress Discord link-preview cards
   missed_message_backfill:        # Replay messages missed while disconnected (opt-in)
     enabled: false
     channels: []                  # Empty uses free_response_channels
@@ -378,6 +379,17 @@ In **multi-bot threads** where users address one bot per turn, this default beco
 discord:
   require_mention: true
   thread_require_mention: true    # multi-bot setup
+```
+
+#### `discord.suppress_embeds`
+
+**Type:** boolean — **Default:** `false`
+
+When enabled, Hermes sets Discord's `SUPPRESS_EMBEDS` flag on outbound text and caption messages. Links remain clickable, but Discord does not generate Open Graph cards beneath them. This is useful for recurring market alerts whose ticker links point to an internal dashboard and would otherwise create a repetitive or unrelated preview card.
+
+```yaml
+discord:
+  suppress_embeds: true
 ```
 
 #### `discord.free_response_channels`

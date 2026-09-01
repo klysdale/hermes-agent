@@ -48,6 +48,30 @@ from plugins.platforms.discord.adapter import DiscordAdapter  # noqa: E402
 
 
 @pytest.mark.asyncio
+async def test_send_suppresses_link_embeds_when_configured():
+    adapter = DiscordAdapter(
+        PlatformConfig(enabled=True, token="***", extra={"suppress_embeds": True})
+    )
+    channel = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=1001)))
+    adapter._client = SimpleNamespace(
+        get_channel=lambda _chat_id: channel,
+        fetch_channel=AsyncMock(),
+    )
+
+    result = await adapter.send(
+        "555",
+        "[Ticker](http://www.bkowalczyk.net:8080/#/stock/TICKER)",
+    )
+
+    assert result.success is True
+    channel.send.assert_awaited_once_with(
+        content="[Ticker](http://www.bkowalczyk.net:8080/#/stock/TICKER)",
+        reference=None,
+        suppress_embeds=True,
+    )
+
+
+@pytest.mark.asyncio
 async def test_send_rejects_whitespace_and_records_failed_final_reply(
     caplog, monkeypatch, tmp_path
 ):
