@@ -66,6 +66,33 @@ def test_run_one_job_success_sequence(monkeypatch):
     assert calls[-1] == ("mark", "j2", True)
 
 
+def test_run_one_job_uses_failure_delivery_override_only_on_failure(monkeypatch):
+    delivered = []
+
+    def fake_deliver(job, content, adapters=None, loop=None):
+        delivered.append((job["deliver"], content))
+        return None
+
+    monkeypatch.setattr(s, "run_job", lambda *a, **k: (False, "out", "", "boom"))
+    monkeypatch.setattr(s, "save_job_output", lambda *a, **k: "/tmp/out")
+    monkeypatch.setattr(s, "_deliver_result", fake_deliver)
+    monkeypatch.setattr(s, "mark_job_run", lambda *a, **k: None)
+
+    job = {
+        "id": "j-failure-route",
+        "name": "fanout-monitor",
+        "deliver": "origin,discord:alerts",
+        "failure_deliver": "origin",
+    }
+    assert s.run_one_job(job) is True
+    assert delivered == [("origin", "⚠️ Cron 'fanout-monitor' failed: boom")]
+
+    delivered.clear()
+    monkeypatch.setattr(s, "run_job", lambda *a, **k: (True, "out", "normal alert", None))
+    assert s.run_one_job(job) is True
+    assert delivered == [("origin,discord:alerts", "normal alert")]
+
+
 def test_run_one_job_installs_secret_scope_under_multiplex(monkeypatch, tmp_path):
     """Regression: under profile isolation (multiplex active), run_one_job must
     execute run_job inside a profile secret scope so credential reads
